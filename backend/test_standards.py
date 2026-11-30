@@ -78,7 +78,7 @@ def test_api_standards_table_ok_shape(monkeypatch, tmp_path):
     monkeypatch.setattr(
         app,
         "_mist_get_json",
-        lambda base_url, headers, path, optional=False: {"results": [{"model": "EX4400-48P", "count": 10}]},
+        lambda base_url, headers, path, optional=False, params=None: {"results": [{"model": "EX4400-48P", "count": 10}]},
     )
 
     data = app.api_standards_table()
@@ -117,7 +117,7 @@ def test_api_standards_table_triggers_refresh_before_read(monkeypatch, tmp_path)
     monkeypatch.setattr(
         app,
         "_mist_get_json",
-        lambda base_url, headers, path, optional=False: {"results": [{"model": "EX4400-48P", "count": 10}]},
+        lambda base_url, headers, path, optional=False, params=None: {"results": [{"model": "EX4400-48P", "count": 10}]},
     )
 
     data = app.api_standards_table()
@@ -147,7 +147,7 @@ def test_api_standards_table_filters_rows_to_production_models(monkeypatch, tmp_
     monkeypatch.setattr(
         app,
         "_mist_get_json",
-        lambda base_url, headers, path, optional=False: {"results": [{"model": "AP32", "count": 4}]},
+        lambda base_url, headers, path, optional=False, params=None: {"results": [{"model": "AP32", "count": 4}]},
     )
 
     monkeypatch.setattr(app, "_refresh_firmware_standards_if_needed", lambda path: {})
@@ -162,7 +162,8 @@ def test_fetch_production_models_uses_inventory_count_endpoint(monkeypatch):
 
     captured = {}
 
-    def fake_get(base_url, headers, path, optional=False):
+    def fake_get(base_url, headers, path, optional=False, params=None):
+        captured["params"] = params
         captured["path"] = path
         return {"results": [{"model": "AP32", "count": 4}]}
 
@@ -171,4 +172,5 @@ def test_fetch_production_models_uses_inventory_count_endpoint(monkeypatch):
     models = app._fetch_production_models("https://api.ac2.mist.com/api/v1", {"Authorization": "Token t"}, "org-1")
 
     assert models == {"ap32"}
-    assert captured["path"] == "/orgs/org-1/inventory/count?distinct=model&limit=1000"
+    assert captured["path"] == "/orgs/org-1/inventory/count"
+    assert captured["params"] == {"distinct": "model", "limit": "1000"}

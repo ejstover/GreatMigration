@@ -3,6 +3,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
+from urllib.parse import urlencode
 
 import pytest
 
@@ -91,13 +92,15 @@ def test_fetch_site_context_merges_device_details(monkeypatch, app_module):
         },
     }
 
-    def fake_get(base_url: str, headers: Dict[str, str], path: str, optional: bool = False):
+    def fake_get(base_url: str, headers: Dict[str, str], path: str, optional: bool = False, params=None):
+        if params:
+            path += "?" + urlencode(params)
         calls.append(path)
         return responses.get(path)
 
     monkeypatch.setattr(app_module, "_mist_get_json", fake_get)
 
-    context = app_module._fetch_site_context("https://example.com/api/v1", {"Authorization": "token"}, "site-1")
+    context = app_module._fetch_site_context("https://api.ac2.mist.com/api/v1", {"Authorization": "token"}, "site-1")
 
     assert {d.get("id") for d in context.devices} == {"dev-1", "dev-2"}
 
@@ -130,7 +133,7 @@ def test_fetch_site_context_merges_device_details(monkeypatch, app_module):
 
     template_ids = {t.get("id") for t in context.templates if isinstance(t, dict)}
     assert "template-1" in template_ids
-    assert context.mist_base_url == "https://example.com/api/v1"
+    assert context.mist_base_url == "https://api.ac2.mist.com/api/v1"
     assert context.mist_headers == {"Authorization": "token"}
 
 
@@ -175,12 +178,14 @@ def test_fetch_site_context_filters_recent_last_seen(monkeypatch, app_module):
         "/sites/site-1/switch_templates/template-1": {"id": "template-1"},
     }
 
-    def fake_get(base_url: str, headers: Dict[str, str], path: str, optional: bool = False):
+    def fake_get(base_url: str, headers: Dict[str, str], path: str, optional: bool = False, params=None):
+        if params:
+            path += "?" + urlencode(params)
         return responses.get(path)
 
     monkeypatch.setattr(app_module, "_mist_get_json", fake_get)
 
-    context = app_module._fetch_site_context("https://example.com/api/v1", {"Authorization": "token"}, "site-1")
+    context = app_module._fetch_site_context("https://api.ac2.mist.com/api/v1", {"Authorization": "token"}, "site-1")
 
     device_ids = [device.get("id") for device in context.devices if device.get("id")]
 
@@ -270,7 +275,7 @@ def test_prepare_payload_excludes_port_overrides(monkeypatch, app_module):
     }
 
     request_body, warnings, rename_map = app_module._prepare_switch_port_profile_payload(
-        "https://example.com/api/v1", "token", "site-1", payload
+        "https://api.ac2.mist.com/api/v1", "token", "site-1", payload
     )
 
     assert "switch" not in request_body
@@ -307,7 +312,7 @@ def test_apply_temp_config_payload_strips_port_assignments(monkeypatch, app_modu
     }
 
     result = app_module._apply_temporary_config_for_rows(
-        "https://example.com/api/v1",
+        "https://api.ac2.mist.com/api/v1",
         "token",
         [row],
         dry_run=True,
@@ -351,7 +356,7 @@ def test_finalize_assignments_preview_preserves_site_and_device_payloads(monkeyp
     }
 
     result = app_module._finalize_assignments_for_rows(
-        "https://example.com/api/v1",
+        "https://api.ac2.mist.com/api/v1",
         "token",
         [row],
         dry_run=True,
@@ -399,7 +404,7 @@ def test_finalize_assignments_live_pushes_site_and_device(monkeypatch, app_modul
     }
 
     result = app_module._finalize_assignments_for_rows(
-        "https://example.com/api/v1",
+        "https://api.ac2.mist.com/api/v1",
         "token",
         [row],
         dry_run=False,
@@ -439,7 +444,7 @@ def test_remove_temp_config_returns_preview_when_dry_run(monkeypatch, app_module
     )
 
     result = app_module._remove_temporary_config_for_rows(
-        "https://example.com/api/v1",
+        "https://api.ac2.mist.com/api/v1",
         "token",
         [row],
         dry_run=True,
@@ -462,7 +467,7 @@ def test_remove_temp_config_returns_preview_when_dry_run(monkeypatch, app_module
 def test_remove_temp_config_wipes_and_pushes(monkeypatch, app_module):
     calls: list[Dict[str, Any]] = []
 
-    def fake_get(url: str, headers: Dict[str, str], timeout: int = 60):
+    def fake_get(url: str, headers: Dict[str, str], timeout: int = 60, params=None):
         calls.append({"url": url, "json": None})
 
         class Resp:
@@ -505,7 +510,7 @@ def test_remove_temp_config_wipes_and_pushes(monkeypatch, app_module):
     }
 
     result = app_module._remove_temporary_config_for_rows(
-        "https://example.com/api/v1",
+        "https://api.ac2.mist.com/api/v1",
         "token",
         [row],
         dry_run=False,
@@ -515,8 +520,8 @@ def test_remove_temp_config_wipes_and_pushes(monkeypatch, app_module):
     assert result["successes"] == 1
     assert result["failures"] == []
     assert len(calls) == 3
-    assert calls[0]["url"] == "https://example.com/api/v1/sites/site-1/setting"
-    assert calls[1]["url"] == "https://example.com/api/v1/sites/site-1/setting"
+    assert calls[0]["url"] == "https://api.ac2.mist.com/api/v1/sites/site-1/setting"
+    assert calls[1]["url"] == "https://api.ac2.mist.com/api/v1/sites/site-1/setting"
     assert calls[1]["json"] == {
         "networks": {},
         "port_usages": {},
@@ -529,7 +534,7 @@ def test_remove_temp_config_wipes_and_pushes(monkeypatch, app_module):
 def test_remove_temp_config_preserves_legacy_vlan(monkeypatch, app_module):
     calls: list[Dict[str, Any]] = []
 
-    def fake_get(url: str, headers: Dict[str, str], timeout: int = 60):
+    def fake_get(url: str, headers: Dict[str, str], timeout: int = 60, params=None):
         calls.append({"method": "get", "url": url})
 
         class Resp:
@@ -582,7 +587,7 @@ def test_remove_temp_config_preserves_legacy_vlan(monkeypatch, app_module):
     }
 
     result = app_module._remove_temporary_config_for_rows(
-        "https://example.com/api/v1",
+        "https://api.ac2.mist.com/api/v1",
         "token",
         [row],
         dry_run=False,
@@ -707,7 +712,9 @@ def test_derive_port_config_keeps_port_ids_without_model_normalization(monkeypat
         "networks": {},
     }
 
-    def fake_get_json(base_url: str, headers: Dict[str, str], path: str, optional: bool = False):
+    def fake_get_json(base_url: str, headers: Dict[str, str], path: str, optional: bool = False, params=None):
+        if params:
+            path += "?" + urlencode(params)
         if path.endswith("/setting/derived"):
             return derived_settings
         return device_info
@@ -720,7 +727,7 @@ def test_derive_port_config_keeps_port_ids_without_model_normalization(monkeypat
     )
 
     derived = app_module._derive_port_config_from_port_profiles(
-        "https://example.com/api/v1",
+        "https://api.ac2.mist.com/api/v1",
         "token",
         "site-1",
         "device-1",
@@ -745,7 +752,9 @@ def test_derive_port_config_uses_model_hint_when_device_model_unknown(monkeypatc
         "networks": {},
     }
 
-    def fake_get_json(base_url: str, headers: Dict[str, str], path: str, optional: bool = False):
+    def fake_get_json(base_url: str, headers: Dict[str, str], path: str, optional: bool = False, params=None):
+        if params:
+            path += "?" + urlencode(params)
         if path.endswith("/setting/derived"):
             return derived_settings
         return device_info
@@ -758,7 +767,7 @@ def test_derive_port_config_uses_model_hint_when_device_model_unknown(monkeypatc
     )
 
     derived = app_module._derive_port_config_from_port_profiles(
-        "https://example.com/api/v1",
+        "https://api.ac2.mist.com/api/v1",
         "token",
         "site-1",
         "device-1",
@@ -789,7 +798,8 @@ def test_get_switch_physical_ports_for_model_handles_model_suffixes(monkeypatch,
         def json(self):
             return self._payload
 
-    def fake_get(url: str, timeout: int = 60):
+    def fake_get(url: str, timeout: int = 60, *, allow_redirects=False):
+        assert allow_redirects is False
         if url.endswith("/EX4100-48MP-VC.yaml"):
             return _Resp(404, payload={})
         if url.endswith("/EX4100-48MP.yaml"):
@@ -854,7 +864,7 @@ def test_build_payload_for_row_filters_ports_not_present_in_if_stat(monkeypatch,
     )
 
     result = app_module._build_payload_for_row(
-        base_url="https://example.com/api/v1",
+        base_url="https://api.ac2.mist.com/api/v1",
         tz="UTC",
         token="token",
         site_id="site-1",
@@ -893,7 +903,7 @@ def test_build_payload_for_row_keeps_ports_when_ge_mge_prefix_differs(monkeypatc
     )
 
     result = app_module._build_payload_for_row(
-        base_url="https://example.com/api/v1",
+        base_url="https://api.ac2.mist.com/api/v1",
         tz="UTC",
         token="token",
         site_id="site-1",
@@ -932,7 +942,7 @@ def test_build_payload_for_row_warns_when_inventory_unavailable(monkeypatch, app
     )
 
     result = app_module._build_payload_for_row(
-        base_url="https://example.com/api/v1",
+        base_url="https://api.ac2.mist.com/api/v1",
         tz="UTC",
         token="token",
         site_id="site-1",
@@ -960,7 +970,7 @@ def test_build_payload_for_row_uses_source_interface_numbering_for_dynamic_mappi
     )
 
     result = app_module._build_payload_for_row(
-        base_url="https://example.com/api/v1",
+        base_url="https://api.ac2.mist.com/api/v1",
         tz="UTC",
         token="token",
         site_id="site-1",
@@ -1004,7 +1014,9 @@ def test_derive_port_config_preserves_usage_names(monkeypatch, app_module):
         "networks": {},
     }
 
-    def fake_get_json(base_url: str, headers: Dict[str, str], path: str, optional: bool = False):
+    def fake_get_json(base_url: str, headers: Dict[str, str], path: str, optional: bool = False, params=None):
+        if params:
+            path += "?" + urlencode(params)
         if path.endswith("/setting/derived"):
             return derived_settings
         return device_info
@@ -1017,7 +1029,7 @@ def test_derive_port_config_preserves_usage_names(monkeypatch, app_module):
     )
 
     derived = app_module._derive_port_config_from_port_profiles(
-        "https://example.com/api/v1",
+        "https://api.ac2.mist.com/api/v1",
         "token",
         "site-1",
         "device-1",
@@ -1048,7 +1060,9 @@ def test_derive_port_config_does_not_preserve_trunk_usage_names(monkeypatch, app
         "networks": {"corp": {"vlan_id": 4}},
     }
 
-    def fake_get_json(base_url: str, headers: Dict[str, str], path: str, optional: bool = False):
+    def fake_get_json(base_url: str, headers: Dict[str, str], path: str, optional: bool = False, params=None):
+        if params:
+            path += "?" + urlencode(params)
         if path.endswith("/setting/derived"):
             return derived_settings
         return device_info
@@ -1061,7 +1075,7 @@ def test_derive_port_config_does_not_preserve_trunk_usage_names(monkeypatch, app
     )
 
     derived = app_module._derive_port_config_from_port_profiles(
-        "https://example.com/api/v1",
+        "https://api.ac2.mist.com/api/v1",
         "token",
         "site-1",
         "device-1",
@@ -1093,7 +1107,9 @@ def test_derive_port_config_trunk_port_network_falls_back_to_native_vlan(monkeyp
         "networks": {"legacy_data": {"vlan_id": 3}},
     }
 
-    def fake_get_json(base_url: str, headers: Dict[str, str], path: str, optional: bool = False):
+    def fake_get_json(base_url: str, headers: Dict[str, str], path: str, optional: bool = False, params=None):
+        if params:
+            path += "?" + urlencode(params)
         if path.endswith("/setting/derived"):
             return derived_settings
         return device_info
@@ -1111,7 +1127,7 @@ def test_derive_port_config_trunk_port_network_falls_back_to_native_vlan(monkeyp
     )
 
     derived = app_module._derive_port_config_from_port_profiles(
-        "https://example.com/api/v1",
+        "https://api.ac2.mist.com/api/v1",
         "token",
         "site-1",
         "device-1",
@@ -1138,7 +1154,9 @@ def test_derive_port_config_returns_decisions_when_requested(monkeypatch, app_mo
         "networks": {},
     }
 
-    def fake_get_json(base_url: str, headers: Dict[str, str], path: str, optional: bool = False):
+    def fake_get_json(base_url: str, headers: Dict[str, str], path: str, optional: bool = False, params=None):
+        if params:
+            path += "?" + urlencode(params)
         if path.endswith("/setting/derived"):
             return derived_settings
         return device_info
@@ -1151,7 +1169,7 @@ def test_derive_port_config_returns_decisions_when_requested(monkeypatch, app_mo
     )
 
     derived = app_module._derive_port_config_from_port_profiles(
-        "https://example.com/api/v1",
+        "https://api.ac2.mist.com/api/v1",
         "token",
         "site-1",
         "device-1",
@@ -1215,7 +1233,8 @@ def test_get_switch_physical_ports_for_model_uses_direct_model_yaml_lookup(monke
 
     calls: list[str] = []
 
-    def fake_get(url: str, timeout: int = 60):
+    def fake_get(url: str, timeout: int = 60, *, allow_redirects=False):
+        assert allow_redirects is False
         calls.append(url)
         if url.endswith("/device-types/Juniper/EX4100-48MP.yaml"):
             return _Resp(

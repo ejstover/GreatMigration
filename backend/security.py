@@ -64,23 +64,66 @@ def record_path(root: Path, record_id: str) -> Path:
     return target
 
 
+class MistURLValidationError(ValueError):
+    """An untrusted value cannot be used to address a Mist resource."""
+
+
+def _mist_origin_parts(value: str):
+    # urlsplit silently removes some controls; reject them before parsing.
+    if not isinstance(value, str) or "\\" in value or any(ord(c) <= 32 or ord(c) == 127 for c in value):
+        raise MistURLValidationError("Mist destination must be an approved HTTPS API origin")
+    try:
+        parts = urlsplit(value)
+        if (parts.scheme != "https" or not parts.hostname or parts.username is not None
+                or parts.password is not None or parts.port not in (None, 443)
+                or parts.query or parts.fragment or "?" in value or "#" in value
+                or parts.path not in ("", "/", "/api/v1", "/api/v1/")):
+            raise ValueError
+    except ValueError:
+        raise MistURLValidationError("Mist destination must be an approved HTTPS API origin") from None
+    return parts
+
+
 def mist_base_url(value: str) -> str:
-    parts = urlsplit(value)
-    configured = urlsplit(os.getenv("MIST_BASE_URL", "https://api.ac2.mist.com"))
-    allowed = {configured.hostname, "api.ac2.mist.com"}
-    allowed.update(x.strip().lower() for x in os.getenv("MIST_ALLOWED_HOSTS", "").split(",") if x.strip())
-    if (parts.scheme != "https" or not parts.hostname or parts.hostname.lower() not in allowed
-            or parts.username or parts.password or parts.port not in (None, 443)
-            or parts.query or parts.fragment or parts.path.rstrip("/") not in ("", "/api/v1")):
-        raise ValueError("Mist destination must be an approved HTTPS API origin")
-    return f"https://{parts.hostname.lower()}/api/v1"
+    parts = _mist_origin_parts(value)
+    configured = _mist_origin_parts(os.getenv("MIST_BASE_URL", "https://api.ac2.mist.com"))
+    allowed = {configured.hostname.lower(), "api.ac2.mist.com"}
+    for host in os.getenv("MIST_ALLOWED_HOSTS", "").split(","):
+        if host.strip():
+            approved = _mist_origin_parts("https://" + host.strip())
+            if approved.path:
+                raise MistURLValidationError("MIST_ALLOWED_HOSTS must contain hostnames only")
+            allowed.add(approved.hostname.lower())
+    # Return a server-owned value, rather than rebuilding a URL from user input.
+    for host in allowed:
+        if parts.hostname.lower() == host:
+            return "https://" + host + "/api/v1"
+    raise MistURLValidationError("Mist destination must be an approved HTTPS API origin")
+
+
+def mist_path_id(value: str) -> str:
+    """Accept one bounded, non-encoded API path segment, including synthetic IDs."""
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", value):
+        raise MistURLValidationError("Invalid Mist resource identifier")
+    return value
+
+
+def mist_api_url(base_url: str, *segments: str) -> str:
+    origin = mist_base_url(base_url)
+    if not segments:
+        raise MistURLValidationError("A Mist resource path is required")
+    return origin + "/" + "/".join(mist_path_id(segment) for segment in segments)
 
 
 def validate_mist_request(url: str) -> None:
+    if not isinstance(url, str) or "\\" in url or any(ord(c) <= 32 or ord(c) == 127 for c in url):
+        raise MistURLValidationError("Invalid Mist API URL")
     parts = urlsplit(url)
     mist_base_url(f"{parts.scheme}://{parts.netloc}/api/v1")
-    if not parts.path.startswith("/api/v1/") or "\\" in url or any(ord(c) < 32 for c in url):
-        raise ValueError("Invalid Mist API URL")
+    if not parts.path.startswith("/api/v1/") or parts.fragment or "#" in url:
+        raise MistURLValidationError("Invalid Mist API URL")
+    for segment in parts.path[len("/api/v1/"):].split("/"):
+        mist_path_id(segment)
 
 
 @contextmanager
