@@ -24,7 +24,8 @@ from fastapi import FastAPI, UploadFile, File, Form, Request, Body, HTTPExceptio
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from security import SecurityMiddleware, csrf_token, mist_base_url, record_path
+from security import (SecurityMiddleware, csrf_token, mist_base_url, mist_api_url,
+                      mist_path_id, MistURLValidationError, record_path)
 from html import escape
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
@@ -788,7 +789,13 @@ def _extract_inventory_models(payload: Any) -> Set[str]:
 
 
 def _fetch_production_models(base_url: str, headers: Dict[str, str], org_id: str) -> Set[str]:
-    data = _mist_get_json(base_url, headers, f"/orgs/{org_id}/inventory/count?distinct=model&limit=1000", optional=True)
+    data = _mist_get_json(
+        base_url,
+        headers,
+        f"/orgs/{mist_path_id(org_id)}/inventory/count",
+        optional=True,
+        params={'distinct': 'model', 'limit': '1000'},
+    )
     return _extract_inventory_models(data)
 
 
@@ -860,9 +867,12 @@ def _mist_get_json(
     path: str,
     *,
     optional: bool = False,
+    params: Optional[Mapping[str, Any]] = None,
 ) -> Any:
-    url = f"{base_url}{path}"
-    response = requests.get(url, headers=headers, timeout=30)
+    if not path.startswith("/"):
+        raise MistURLValidationError("Invalid Mist resource path")
+    url = mist_api_url(base_url, *path[1:].split("/"))
+    response = requests.get(url, headers=headers, params=params, timeout=30)
     try:
         response.raise_for_status()
     except requests.HTTPError as exc:
@@ -880,7 +890,7 @@ def _mist_get_json(
 def _list_sites(base_url: str, headers: Dict[str, str], org_id: Optional[str] = None) -> List[Dict[str, Any]]:
     items: List[Dict[str, Any]] = []
     if org_id:
-        sites = _mist_get_json(base_url, headers, f"/orgs/{org_id}/sites") or []
+        sites = _mist_get_json(base_url, headers, f"/orgs/{mist_path_id(org_id)}/sites") or []
         for s in sites:
             if not isinstance(s, dict):
                 continue
@@ -896,7 +906,7 @@ def _list_sites(base_url: str, headers: Dict[str, str], org_id: Optional[str] = 
     org_ids = _discover_org_ids(base_url, headers)
     for oid in org_ids:
         try:
-            r = requests.get(f"{base_url}/orgs/{oid}/sites", headers=headers, timeout=30)
+            r = requests.get(mist_api_url(base_url, 'orgs', oid, 'sites'), headers=headers, timeout=30)
             r.raise_for_status()
         except Exception:
             continue
@@ -955,7 +965,7 @@ def _fetch_switch_template_document(
     site_doc = _mist_get_json(
         base_url,
         headers,
-        f"/sites/{site_id}/switch_templates/{template_id}",
+        f"/sites/{mist_path_id(site_id)}/switch_templates/{mist_path_id(template_id)}",
         optional=True,
     )
     if isinstance(site_doc, dict) and site_doc:
@@ -965,7 +975,7 @@ def _fetch_switch_template_document(
         org_doc = _mist_get_json(
             base_url,
             headers,
-            f"/orgs/{org_id}/switch_templates/{template_id}",
+            f"/orgs/{mist_path_id(org_id)}/switch_templates/{mist_path_id(template_id)}",
             optional=True,
         )
         if isinstance(org_doc, dict) and org_doc:
@@ -1172,7 +1182,7 @@ def _fetch_site_virtual_chassis_documents(
             vc_doc = _mist_get_json(
                 base_url,
                 headers,
-                f"/sites/{site_id}/devices/{root_device_id}/vc",
+                f"/sites/{mist_path_id(site_id)}/devices/{mist_path_id(root_device_id)}/vc",
                 optional=True,
             )
         except requests.HTTPError:
@@ -1195,24 +1205,25 @@ def _fetch_site_virtual_chassis_documents(
 def _fetch_site_context(base_url: str, headers: Dict[str, str], site_id: str) -> SiteContext:
     unavailable_device_ids: Set[str] = set()
     unavailable_sources: Set[str] = set()
-    raw_site = _mist_get_json(base_url, headers, f"/sites/{site_id}")
+    raw_site = _mist_get_json(base_url, headers, f"/sites/{mist_path_id(site_id)}")
     site_doc = raw_site if isinstance(raw_site, dict) else {}
     site_name = _site_display_name(site_doc, fallback=site_id)
-    setting_doc = _mist_get_json(base_url, headers, f"/sites/{site_id}/setting", optional=True)
+    setting_doc = _mist_get_json(base_url, headers, f"/sites/{mist_path_id(site_id)}/setting", optional=True)
     if not isinstance(setting_doc, dict):
         unavailable_sources.add("setting")
         setting_doc = {}
-    templates_doc = _mist_get_json(base_url, headers, f"/sites/{site_id}/networktemplates", optional=True)
+    templates_doc = _mist_get_json(base_url, headers, f"/sites/{mist_path_id(site_id)}/networktemplates", optional=True)
     if not isinstance(templates_doc, list):
         unavailable_sources.add("templates")
     template_list = [t for t in templates_doc or [] if isinstance(t, dict)] if isinstance(templates_doc, list) else []
 
-    base_devices_doc = _mist_get_json(base_url, headers, f"/sites/{site_id}/devices", optional=True)
+    base_devices_doc = _mist_get_json(base_url, headers, f"/sites/{mist_path_id(site_id)}/devices", optional=True)
     switch_devices_doc = _mist_get_json(
         base_url,
         headers,
-        f"/sites/{site_id}/devices?type=switch",
+        f"/sites/{mist_path_id(site_id)}/devices",
         optional=True,
+        params={'type': 'switch'},
     )
     if not isinstance(base_devices_doc, list) or not isinstance(switch_devices_doc, list):
         unavailable_sources.add("devices")
@@ -1220,20 +1231,23 @@ def _fetch_site_context(base_url: str, headers: Dict[str, str], site_id: str) ->
     switch_stats_doc = _mist_get_json(
         base_url,
         headers,
-        f"/sites/{site_id}/stats/devices?type=switch&limit=1000",
+        f"/sites/{mist_path_id(site_id)}/stats/devices",
         optional=True,
+        params={'type': 'switch', 'limit': '1000'},
     )
     ap_stats_doc = _mist_get_json(
         base_url,
         headers,
-        f"/sites/{site_id}/stats/devices?type=ap&limit=1000",
+        f"/sites/{mist_path_id(site_id)}/stats/devices",
         optional=True,
+        params={'type': 'ap', 'limit': '1000'},
     )
     wired_clients_doc = _mist_get_json(
         base_url,
         headers,
-        f"/sites/{site_id}/wired_clients/search?limit=1000",
+        f"/sites/{mist_path_id(site_id)}/wired_clients/search",
         optional=True,
+        params={'limit': '1000'},
     )
 
     ordered_ids: List[str] = []
@@ -1336,7 +1350,7 @@ def _fetch_site_context(base_url: str, headers: Dict[str, str], site_id: str) ->
             detailed = _mist_get_json(
                 base_url,
                 headers,
-                f"/sites/{site_id}/devices/{device_id}",
+                f"/sites/{mist_path_id(site_id)}/devices/{mist_path_id(device_id)}",
                 optional=True,
             )
         except Exception:
@@ -1355,8 +1369,9 @@ def _fetch_site_context(base_url: str, headers: Dict[str, str], site_id: str) ->
             switch_stats_detail = _mist_get_json(
                 base_url,
                 headers,
-                f"/sites/{site_id}/stats/devices/{device_id}?type=switch",
+                f"/sites/{mist_path_id(site_id)}/stats/devices/{mist_path_id(device_id)}",
                 optional=True,
+                params={'type': 'switch'},
             )
             if isinstance(switch_stats_detail, dict):
                 merged.update({k: v for k, v in switch_stats_detail.items() if v is not None})
@@ -2116,6 +2131,8 @@ def api_sites(base_url: str = DEFAULT_BASE_URL, org_id: Optional[str] = None):
     """
     token = _load_mist_token()
     base_url = mist_base_url(base_url)
+    if org_id:
+        mist_path_id(org_id)
     headers = {"Authorization": f"Token {token}", "Accept": "application/json"}
 
     try:
@@ -2143,10 +2160,11 @@ def api_site_devices(site_id: str, base_url: str = DEFAULT_BASE_URL):
     """
     token = _load_mist_token()
     base_url = mist_base_url(base_url)
+    mist_path_id(site_id)
     headers = {"Authorization": f"Token {token}", "Accept": "application/json"}
     r = None
     try:
-        r = requests.get(f"{base_url}/sites/{site_id}/devices?type=switch", headers=headers, timeout=30)
+        r = requests.get(mist_api_url(base_url, 'sites', site_id, 'devices'), headers=headers, timeout=30, params={'type': 'switch'})
         r.raise_for_status()
         data = r.json() or []
         items: List[Dict[str, Any]] = []
@@ -2271,7 +2289,13 @@ def _fetch_mist_snapshot_state(
     wired_clients: Dict[str, List[Dict[str, Any]]] = {}
     for site in selected_sites:
         site_id = str(site.get("id") or "").strip()
-        devices_doc = _mist_get_json(base_url, headers, f"/sites/{site_id}/devices?type=switch", optional=True)
+        devices_doc = _mist_get_json(
+            base_url,
+            headers,
+            f"/sites/{mist_path_id(site_id)}/devices",
+            optional=True,
+            params={'type': 'switch'},
+        )
         device_items = [item for item in devices_doc if isinstance(item, dict)] if isinstance(devices_doc, list) else []
         site_devices[site_id] = [
             {
@@ -2284,7 +2308,13 @@ def _fetch_mist_snapshot_state(
             for item in device_items
         ]
 
-        client_doc = _mist_get_json(base_url, headers, f"/sites/{site_id}/wired_clients/search?limit=1000", optional=True)
+        client_doc = _mist_get_json(
+            base_url,
+            headers,
+            f"/sites/{mist_path_id(site_id)}/wired_clients/search",
+            optional=True,
+            params={'limit': '1000'},
+        )
         clients: List[Dict[str, Any]] = []
         if isinstance(client_doc, list):
             clients = [item for item in client_doc if isinstance(item, dict)]
@@ -2310,7 +2340,7 @@ def _fetch_mist_snapshot_state(
 
 def _discover_org_ids(base_url: str, headers: Dict[str, str]) -> List[str]:
     """Return list of org IDs visible to the token using /self."""
-    r = requests.get(f"{base_url}/self", headers=headers, timeout=30)
+    r = requests.get(mist_api_url(base_url, 'self'), headers=headers, timeout=30)
     r.raise_for_status()
     who = r.json() or {}
     org_ids: set[str] = set()
@@ -2334,18 +2364,22 @@ def _discover_org_ids(base_url: str, headers: Dict[str, str]) -> List[str]:
 @app.get("/api/port_profiles")
 def api_port_profiles(base_url: str = DEFAULT_BASE_URL, org_id: Optional[str] = None):
     """Return port profiles visible to the token."""
+    base_url = mist_base_url(base_url)
+    org_id = org_id or DEFAULT_ORG_ID or None
+    if org_id:
+        mist_path_id(org_id)
+    if SWITCH_TEMPLATE_ID:
+        mist_path_id(SWITCH_TEMPLATE_ID)
     items: List[Dict[str, Any]] = []
     try:
         token = _load_mist_token()
-        base_url = mist_base_url(base_url)
         headers = {"Authorization": f"Token {token}", "Accept": "application/json"}
 
         template_id = SWITCH_TEMPLATE_ID
-        org_id = org_id or DEFAULT_ORG_ID or None
 
         def _fetch_from_template(oid: str, tid: str) -> List[Dict[str, Any]]:
             r = requests.get(
-                f"{base_url}/orgs/{oid}/networktemplates/{tid}",
+                mist_api_url(base_url, 'orgs', oid, 'networktemplates', tid),
                 headers=headers,
                 timeout=30,
             )
@@ -2381,7 +2415,7 @@ def api_port_profiles(base_url: str = DEFAULT_BASE_URL, org_id: Optional[str] = 
 
             def _fetch_templates(oid: str) -> List[Dict[str, Any]]:
                 response = requests.get(
-                    f"{base_url}/orgs/{oid}/networktemplates",
+                    mist_api_url(base_url, 'orgs', oid, 'networktemplates'),
                     headers=headers,
                     timeout=30,
                 )
@@ -2866,7 +2900,10 @@ def _build_payload_for_row(
     Returns a dict with keys: ok, payload, validation, device_model,
     (and for live push: status/response)
     """
-    # Resolve model
+    base_url = mist_base_url(base_url)
+    mist_path_id(site_id)
+    mist_path_id(device_id)
+    # Resolve model only after validating the destination, including previews.
     model = model_override or get_device_model(base_url, site_id, device_id, token)
 
     if isinstance(payload_in, list):
@@ -3045,7 +3082,7 @@ def _build_payload_for_row(
         final_port_config[ifname] = c
 
     put_body = {"port_config": final_port_config}
-    url = f"{base_url}/sites/{site_id}/devices/{device_id}"
+    url = mist_api_url(base_url, 'sites', site_id, 'devices', device_id)
     headers = {"Authorization": f"Token {token}", "Content-Type": "application/json", "Accept": "application/json"}
 
     if dry_run:
@@ -3211,7 +3248,6 @@ def _invoke_batch_phase(
         if not site_id or not device_id:
             continue
 
-        url = f"{base_url}{path_template.format(site_id=site_id, device_id=device_id)}"
         payload = _capture_payload(row)
 
         if include_payloads and payload is not None:
@@ -3224,6 +3260,10 @@ def _invoke_batch_phase(
             )
 
         try:
+            path = path_template.format(site_id=mist_path_id(site_id), device_id=mist_path_id(device_id))
+            if not path.startswith("/"):
+                raise MistURLValidationError("Invalid Mist resource path")
+            url = mist_api_url(base_url, *path[1:].split("/"))
             request_kwargs: Dict[str, Any] = {"headers": headers, "timeout": timeout}
             if payload is not None and method_upper != "DELETE":
                 request_kwargs["json"] = payload
@@ -3835,7 +3875,7 @@ def _load_site_template_networks(
     _ = candidate_org_ids  # retained for compatibility; no longer required for the derived endpoint
 
     resp = requests.get(
-        f"{base_url}/sites/{site_id}/setting/derived",
+        mist_api_url(base_url, 'sites', site_id, 'setting', 'derived'),
         headers=headers,
         timeout=60,
     )
@@ -3934,7 +3974,7 @@ def _prepare_switch_port_profile_payload(
     ):
         return {}, [], {}
 
-    url = f"{base_url}/sites/{site_id}/setting"
+    url = mist_api_url(base_url, 'sites', site_id, 'setting')
     headers = _mist_headers(token)
 
     resp_get = requests.get(url, headers=headers, timeout=60)
@@ -4114,7 +4154,7 @@ def _configure_switch_port_profile_override(
             result["renamed_networks"] = rename_map
         return result
 
-    url = f"{base_url}/sites/{site_id}/setting"
+    url = mist_api_url(base_url, 'sites', site_id, 'setting')
     headers = _mist_headers(token)
 
     resp_post = requests.put(url, headers=headers, json=request_body, timeout=60)
@@ -4142,7 +4182,7 @@ def _put_device_payload(
     device_id: str,
     payload: Mapping[str, Any],
 ) -> Dict[str, Any]:
-    url = f"{base_url}/sites/{site_id}/devices/{device_id}"
+    url = mist_api_url(base_url, 'sites', site_id, 'devices', device_id)
     headers = _mist_headers(token)
     resp = requests.put(url, headers=headers, json=payload, timeout=60)
     data = _safe_json_response(resp)
@@ -4157,7 +4197,7 @@ def _put_site_settings_payload(
     site_id: str,
     payload: Mapping[str, Any],
 ) -> Dict[str, Any]:
-    url = f"{base_url}/sites/{site_id}/setting"
+    url = mist_api_url(base_url, 'sites', site_id, 'setting')
     headers = _mist_headers(token)
     resp = requests.put(url, headers=headers, json=payload, timeout=60)
     data = _safe_json_response(resp)
@@ -5001,6 +5041,8 @@ def _parse_config_cmd_interfaces(cli_lines: Sequence[str]) -> List[Dict[str, Any
 def _normalize_device_model_key(model: Optional[str]) -> str:
     text = str(model or "").strip().upper()
     text = re.sub(r"[^A-Z0-9-]", "", text)
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9-]{0,127}", text):
+        return ""
     return text
 
 
@@ -5019,8 +5061,19 @@ def _candidate_device_model_keys(model_key: str) -> List[str]:
     return keys
 
 
+def _netbox_juniper_download_url(value: str) -> str:
+    """Allow a single YAML file in the maintained Juniper library only."""
+    if not isinstance(value, str) or not re.fullmatch(
+        r"https://raw\.githubusercontent\.com/netbox-community/devicetype-library/"
+        r"(?:main|master)/device-types/Juniper/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.yaml",
+        value,
+    ):
+        raise ValueError("Unapproved NetBox Juniper download URL")
+    return value
+
+
 def _load_netbox_juniper_model_download_urls() -> Dict[str, str]:
-    resp = requests.get(NETBOX_JUNIPER_DEVICETYPE_INDEX_URL, timeout=60)
+    resp = requests.get(NETBOX_JUNIPER_DEVICETYPE_INDEX_URL, timeout=60, allow_redirects=False)
     if not (200 <= resp.status_code < 300):
         raise RuntimeError(f"Failed to load Juniper device type index (HTTP {resp.status_code})")
     payload = resp.json()
@@ -5034,6 +5087,10 @@ def _load_netbox_juniper_model_download_urls() -> Dict[str, str]:
         name = str(item.get("name") or "").strip()
         download_url = str(item.get("download_url") or "").strip()
         if not name.lower().endswith(".yaml") or not download_url:
+            continue
+        try:
+            download_url = _netbox_juniper_download_url(download_url)
+        except ValueError:
             continue
         model_name = name.rsplit(".", 1)[0]
         key = _normalize_device_model_key(model_name)
@@ -5096,9 +5153,10 @@ def _get_switch_physical_ports_for_model_with_diagnostics(model: Optional[str]) 
                 candidate_urls.append(direct_url)
 
     for url in candidate_urls:
-        attempted_urls.append(url)
         try:
-            resp = requests.get(url, timeout=60)
+            url = _netbox_juniper_download_url(url)
+            attempted_urls.append(url)
+            resp = requests.get(url, timeout=60, allow_redirects=False)
         except Exception:
             continue
         if not (200 <= resp.status_code < 300):
@@ -5126,7 +5184,8 @@ def _get_switch_physical_ports_for_model_with_diagnostics(model: Optional[str]) 
 
     attempted_urls.append(download_url)
     try:
-        resp = requests.get(download_url, timeout=60)
+        download_url = _netbox_juniper_download_url(download_url)
+        resp = requests.get(download_url, timeout=60, allow_redirects=False)
     except Exception as exc:
         return None, f"failed to fetch NetBox YAML for model {model_key} ({_internal_error(exc)})"
     if not (200 <= resp.status_code < 300):
@@ -5294,8 +5353,9 @@ def _get_switch_physical_ports(
     stats = _mist_get_json(
         base_url,
         headers,
-        f"/sites/{site_id}/stats/devices/{device_id}?type=switch",
+        f"/sites/{mist_path_id(site_id)}/stats/devices/{mist_path_id(device_id)}",
         optional=True,
+        params={'type': 'switch'},
     )
     if not isinstance(stats, Mapping):
         return None
@@ -5310,7 +5370,7 @@ def _derive_port_config_from_config_cmd(
     site_id: str,
     device_id: str,
 ) -> Dict[str, Any]:
-    url = f"{base_url}/sites/{site_id}/devices/{device_id}"
+    url = mist_api_url(base_url, 'sites', site_id, 'devices', device_id)
     headers = _mist_headers(token)
     resp = requests.get(url, headers=headers, timeout=60)
     data = _safe_json_response(resp)
@@ -5320,7 +5380,12 @@ def _derive_port_config_from_config_cmd(
     device_model: Optional[str] = None
     member_models: Dict[int, Optional[str]] = {}
     try:
-        device_info = _mist_get_json(base_url, headers, f"/sites/{site_id}/devices/{device_id}", optional=True)
+        device_info = _mist_get_json(
+            base_url,
+            headers,
+            f"/sites/{mist_path_id(site_id)}/devices/{mist_path_id(device_id)}",
+            optional=True,
+        )
     except Exception:
         device_info = None
 
@@ -5415,7 +5480,7 @@ def _derive_port_config_from_port_profiles(
     device_info = _mist_get_json(
         base_url,
         headers,
-        f"/sites/{site_id}/devices/{device_id}",
+        f"/sites/{mist_path_id(site_id)}/devices/{mist_path_id(device_id)}",
         optional=True,
     )
     if not isinstance(device_info, Mapping):
@@ -5454,7 +5519,7 @@ def _derive_port_config_from_port_profiles(
     derived_settings = _mist_get_json(
         base_url,
         headers,
-        f"/sites/{site_id}/setting/derived",
+        f"/sites/{mist_path_id(site_id)}/setting/derived",
         optional=True,
     )
 
@@ -6048,7 +6113,7 @@ def _remove_temporary_config_for_rows(
             if not site_id:
                 continue
             try:
-                resp = requests.get(f"{base_url}/sites/{site_id}/setting", headers=headers, timeout=60)
+                resp = requests.get(mist_api_url(base_url, 'sites', site_id, 'setting'), headers=headers, timeout=60)
                 data = _safe_json_response(resp)
                 if not (200 <= resp.status_code < 300):
                     raise MistAPIError(resp.status_code, _extract_mist_error(resp), response=data)
@@ -6346,6 +6411,8 @@ async def api_push(
     base_url = mist_base_url(base_url)
 
     try:
+        mist_path_id(site_id)
+        mist_path_id(device_id)
         row_result = _build_payload_for_row(
             base_url=base_url, tz=tz, token=token,
             site_id=site_id, device_id=device_id,
@@ -6357,6 +6424,8 @@ async def api_push(
         return JSONResponse(row_result, status_code=status)
     except PortConfigError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    except MistURLValidationError:
+        return JSONResponse({"ok": False, "error": "Invalid Mist resource identifier"}, status_code=400)
     except Exception as e:
         return JSONResponse({"ok": False, "error": _internal_error(e)}, status_code=500)
 
@@ -6409,6 +6478,8 @@ async def api_push_batch(
     )
 
     cleanup_site_id = (lcm_cleanup_site_id or "").strip()
+    if cleanup_site_id:
+        mist_path_id(cleanup_site_id)
     cleanup_device_ids: List[str] = []
     if lcm_cleanup_device_ids:
         try:
@@ -6421,6 +6492,7 @@ async def api_push_batch(
             for item in parsed_devices:
                 device_id = str(item or "").strip()
                 if device_id and device_id not in cleanup_device_ids:
+                    mist_path_id(device_id)
                     cleanup_device_ids.append(device_id)
 
     _ensure_push_allowed(request, dry_run=preview_only)
@@ -6570,6 +6642,8 @@ async def api_push_batch(
 
             except PortConfigError as e:
                 results.append({"ok": False, "row_index": i, "error": str(e)})
+            except MistURLValidationError:
+                results.append({"ok": False, "row_index": i, "error": "Invalid Mist resource identifier"})
             except Exception as e:
                 results.append({"ok": False, "row_index": i, "error": _internal_error(e)})
 

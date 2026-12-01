@@ -28,7 +28,10 @@ def install_http_logging() -> None:
         if any(key.lower() == "authorization" and str(value).startswith("Token ") for key, value in headers.items()):
             validate_mist_request(url)
             kwargs["allow_redirects"] = False
-            if kwargs.get("verify") is False:
+            verification = kwargs.get("verify")
+            if verification is None:
+                verification = self.verify
+            if not verification:
                 raise ValueError("TLS verification is required for Mist")
         # Never derive credentials from the host's .netrc or proxy environment.
         self.trust_env = False
